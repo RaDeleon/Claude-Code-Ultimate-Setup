@@ -8,6 +8,7 @@ This update is specifically for:
 * The main Claude Code statusline
 * The subagent statusline
 * Terminal compatibility across Terax, iTerm2, and other modern terminals
+* A "last reply" row: tokens, cache and cost summed over the whole last reply, plus how much 5h/7d plan usage it took
 
 Important:
 
@@ -19,7 +20,7 @@ Important:
 * Do not remove existing hooks.
 * Do not remove existing permissions.
 * Back up files before editing.
-* Use Bash + jq.
+* Use Bash + jq for the statusline scripts. The two last-reply scripts are Python 3.9+ (standard library only) and come ready-made from this repo.
 * Make all scripts executable.
 * Hide missing fields gracefully instead of showing null/undefined/NaN.
 
@@ -28,12 +29,15 @@ Files to update:
 * ~/.claude/statusline.sh
 * ~/.claude/subagent-statusline.sh
 * ~/.claude/settings.json
+* ~/.claude/hooks/turn-tokens.py (new, downloaded from this repo)
+* ~/.claude/hooks/turn-usage-row.py (new, downloaded from this repo)
 
 Back up before editing:
 
 * ~/.claude/statusline.sh
 * ~/.claude/subagent-statusline.sh
 * ~/.claude/settings.json
+* ~/.claude/hooks/turn-tokens.py and ~/.claude/hooks/turn-usage-row.py, if they already exist
 
 Use timestamped backups.
 
@@ -48,11 +52,12 @@ Use these emojis:
 * 🧠 reasoning/thinking
 * 📊 context usage
 * 🪙 total tokens
-* ⬆️ input tokens
-* ⬇️ output tokens
-* 🧊 cache read tokens
-* 🏗️ cache creation/write tokens
-* 🎯 cache hit percentage
+* 🧾 last reply (the row with the per-reply numbers below)
+* ⬆️ input tokens (last reply)
+* ⬇️ output tokens (last reply)
+* 🧊 cache read tokens and cache hit percentage (last reply)
+* 🏗️ cache creation/write tokens (last reply)
+* 📈 plan usage the last reply took (5h/7d change)
 * 📏 context window size
 * ⏱️ session duration/runtime
 * 💰 cost
@@ -70,7 +75,7 @@ Line 1:
 🤖 Model | 📁 Project/Repo | 🌿 Branch | 🧠 Effort/Thinking | 🖥️ Terminal Mode | 🧩 Agent if available
 
 Line 2:
-📊 Context [20-character progress bar] percent | 🪙 total/context window | ⬆️ input | ⬇️ output | 🧊 cache read | 🏗️ cache creation | 🎯 cache hit %
+📊 Context [20-character progress bar] percent | 🪙 total/context window
 
 Line 3:
 ⏱️ Session duration | 💰 Estimated cost | 📝 Lines added/removed
@@ -81,12 +86,16 @@ Line 4:
 Line 5:
 🚦 7d Claude.ai rate limit [20-character progress bar] percent | 🔄 Reset time if available
 
+Line 6 (printed by ~/.claude/hooks/turn-usage-row.py, see "Last reply row" below):
+🧾 last reply ⬆️ input · ⬇️ output · 🧊 cache read (hit %) · 🏗️ cache write · N calls · ≈$cost | 📈 5h +N% · 7d +N% (whole account)
+
 Example output:
 🤖 Opus 4.8 | 📁 TheOne | 🌿 main | 🧠 High | 🖥️ Terax | 🧩 main
-📊 Context [███░░░░░░░░░░░░░░░░░] 16% | 🪙 155.1k/1M | ⬆️ 120k | ⬇️ 8k | 🧊 25k | 🏗️ 2k | 🎯 91%
+📊 Context [███░░░░░░░░░░░░░░░░░] 16% | 🪙 155.1k/1M
 ⏱️ 2h 14m | 💰 $3.42 | 📝 +420/-88
 🚦 5h [██████░░░░░░░░░░░░░░] 31% | 🔄 resets 1:42pm
 🚦 7d [██░░░░░░░░░░░░░░░░░░] 12% | 🔄 resets Monday
+🧾 last reply ⬆️ 108 · ⬇️ 41.4k · 🧊 8.2M (97% hit) · 🏗️ 231.4k · 53 calls · ≈$4.32 | 📈 5h +3% · 7d +1% (whole account)
 
 Progress bars:
 
@@ -100,19 +109,17 @@ Progress bars:
   [######--------------]
 
 Token display:
-Show:
+Line 2 shows only the context bar and 🪙 total tokens/context window.
 
-* 🪙 total tokens/context window
-* ⬆️ input tokens
-* ⬇️ output tokens
-* 🧊 cache read tokens if available
-* 🏗️ cache creation/write tokens if available
-* 🎯 cache hit percentage if available
+Do not put a per-call ⬆️/⬇️/🧊/🏗️/🎯 breakdown on Line 2. Those fields
+(`.context_window.current_usage.*`) describe only the most recent API call, and
+one reply usually makes many calls (every tool use is one). For a reply that
+wrote 41.4k tokens across 53 calls, they show something like ⬇️ 1k, and their
+cache-read number mostly repeats the context size that 🪙 already shows. The
+🧾 last reply row (Line 6) shows those numbers summed over the whole reply
+instead, so showing both would put the same items on screen twice.
 
-If detailed token fields are missing, fall back to:
-📊 Context [████░░░░░░░░░░░░░░░░] 20% | 🪙 200k/1M tokens
-
-Do not show broken values.
+If the context fields are missing, hide Line 2. Do not show broken values.
 
 Token formatting:
 
@@ -123,12 +130,12 @@ Token formatting:
 * 1250000 → 1.25M
 
 Cache hit calculation:
-Only calculate cache hit percentage if cache read tokens and input tokens are available.
+The 🧾 row's hit percentage is worked out by turn-tokens.py over the whole reply:
 
-Formula:
-cache_hit_percentage = cache_read_tokens / (cache_read_tokens + input_tokens) * 100
+cache_hit_percentage = cache_read_tokens / (input_tokens + cache_read_tokens + cache_creation_tokens) * 100
 
-Only show 🎯 if the denominator is greater than zero.
+Cache writes count in the denominator because they are prompt tokens that were
+not served from the cache. The script prints 0% when the denominator is zero.
 
 Rate limits:
 Show rate limit rows only if Claude Code provides the fields.
@@ -136,11 +143,72 @@ Show rate limit rows only if Claude Code provides the fields.
 Check:
 
 * .rate_limits.five_hour.used_percentage
-* .rate_limits.five_hour.reset_at
+* .rate_limits.five_hour.resets_at (Unix time in seconds)
 * .rate_limits.seven_day.used_percentage
-* .rate_limits.seven_day.reset_at
+* .rate_limits.seven_day.resets_at (Unix time in seconds)
 
-If missing, hide those rows completely.
+The field is `resets_at`, with an "s". If missing, hide those rows completely.
+
+Last reply row:
+Line 6 comes from two ready-made scripts in this repo's `statusline/` folder.
+Do not rewrite them: download them, read them, and install them as they are.
+
+* `turn-tokens.py` is a Stop hook. When a reply ends, it reads the session
+  transcript, adds up the token usage of every main-conversation API call since
+  the last prompt (subagents not included), estimates the cost from its built-in
+  price table, and saves the result to
+  ~/.claude/state/turn-usage/<session_id>.turn.json. It also prints the same
+  numbers as a line under the reply ("Tokens · in … · out … · …"), which
+  Claude Code hides in Focus view (/focus). That is why the numbers also go on
+  the status line, which stays visible in Focus view.
+* `turn-usage-row.py` is called by statusline.sh on every refresh with the same
+  JSON on stdin. It prints Line 6, or nothing before the session's first reply
+  has finished. It also records the 5h/7d `used_percentage` readings so it can
+  show how much plan usage the reply took (📈).
+
+Install steps:
+
+1. Create ~/.claude/hooks/ if it is missing. Back up existing copies of the two
+   files first.
+2. Download both scripts:
+   curl -fsSL -o ~/.claude/hooks/turn-tokens.py https://raw.githubusercontent.com/RaDeleon/Claude-Code-Ultimate-Setup/main/statusline/turn-tokens.py
+   curl -fsSL -o ~/.claude/hooks/turn-usage-row.py https://raw.githubusercontent.com/RaDeleon/Claude-Code-Ultimate-Setup/main/statusline/turn-usage-row.py
+3. Read both files and tell me what they do before going on.
+4. chmod +x both files. Check that `python3 --version` is 3.9 or later. If
+   python3 is missing, skip Line 6 and tell me.
+5. Add the Stop hook to ~/.claude/settings.json (see "Claude Code settings" below).
+   Add it next to any existing Stop hooks. Never replace them.
+6. At the end of ~/.claude/statusline.sh, after the other lines, print Line 6:
+
+   row_cmd=(python3 "$HOME/.claude/hooks/turn-usage-row.py")
+   command -v timeout >/dev/null 2>&1 && row_cmd=(timeout 2 "${row_cmd[@]}")
+   CLAUDE_STATUSLINE_TERMINAL_MODE="$mode" "${row_cmd[@]}" <<<"$input" 2>/dev/null || true
+
+   `$mode` is the mode the script resolved (universal, iterm2, terax or plain)
+   and `$input` is the JSON the script read from stdin. macOS has no `timeout`
+   unless coreutils is installed, so only use it when present. Never let this
+   line fail the statusline: keep the `|| true`, so a missing python3 leaves
+   the exit code at 0.
+
+What the row shows:
+
+* ⬆️ uncached input, ⬇️ output, 🧊 cache read (with hit %), 🏗️ cache write,
+  the number of API calls, and ≈$ the estimated API cost of the reply. All are
+  summed over the whole reply.
+* The cost is "cost n/a" for a model missing from the price table, and ends
+  in "+?" when only some calls could be priced.
+* 📈 is the change in the 5h and 7d plan usage between the last reading before
+  the prompt and the first reading after the reply ended. Green under +2,
+  yellow from +2, red from +5. "new window" means that limit window reset during
+  the reply. The percentages are account-wide whole numbers, so other sessions
+  on the same account count too, hence "(whole account)". The first reply of
+  a session has no earlier reading, so it shows no 📈 part. The value is saved
+  once measured, so later refreshes don't change it.
+* 💰 on Line 3 is the session total. ≈$ on Line 6 is the last reply only.
+
+Files it keeps in ~/.claude/state/turn-usage/ (per session): <id>.turn.json,
+<id>.samples.json (readings from the last 12 hours, at most 500), and
+<id>.delta.json. The Stop hook deletes files older than 7 days.
 
 Terminal compatibility requirement:
 Make this statusline work in any modern terminal first, then add optional terminal-specific behavior for iTerm2 and Terax.
@@ -270,10 +338,13 @@ When mode is plain:
 * Disable ANSI colors.
 * Use minimal or no emojis if needed.
 * Use ASCII bars.
+* Pass CLAUDE_STATUSLINE_TERMINAL_MODE=plain to turn-usage-row.py, which then
+  prints Line 6 without colors or emojis.
 * Example:
   Model Opus 4.8 | Project TheOne | Branch main | Terminal Plain
   Context [######--------------] 31% | Tokens 155.1k/1M
   Duration 2h 14m | Cost $3.42 | Lines +420/-88
+  Last reply in 108 | out 41.4k | cache read 8.2M (97% hit) | cache write 231.4k | 53 calls | ~$4.32 | Usage 5h +3% 7d +1% (whole account)
 
 Terminal width behavior:
 Adapt layout based on width.
@@ -281,11 +352,11 @@ Adapt layout based on width.
 Suggested behavior:
 
 * 120+ columns:
-  Full 5-line emoji HUD.
+  Full 6-line emoji HUD.
 * 90–119 columns:
-  Compact 4-line emoji HUD.
+  Compact emoji HUD (5h and 7d on one line), still with the 🧾 last reply row.
 * 70–89 columns:
-  Hide detailed cache fields and show total tokens only.
+  Hide the 🧾 last reply row and keep total tokens only.
 * Under 70 columns:
   Minimal 2-line layout:
   Line 1: 🤖 model | 📁 repo | 🌿 branch | 🖥️ mode
@@ -329,6 +400,27 @@ Keep ~/.claude/settings.json pointed at the universal auto-detecting script:
 }
 }
 
+Add the last-reply Stop hook as one more entry in the existing "hooks" → "Stop"
+array (create the array only if it does not exist):
+
+{
+"hooks": {
+"Stop": [
+{
+"hooks": [
+{
+"type": "command",
+"command": "~/.claude/hooks/turn-tokens.py",
+"timeout": 5
+}
+]
+}
+]
+}
+}
+
+Keep every existing hook, including other Stop hooks.
+
 Do not point Claude Code directly at iTerm2/Terax wrappers unless I ask.
 The main script should auto-detect or use CLAUDE_STATUSLINE_TERMINAL_MODE override.
 
@@ -355,6 +447,20 @@ Test:
 10. Missing git branch
 11. Minimal JSON payload
 12. Subagent JSON rendering
+13. Last reply row before any reply: prints nothing
+14. Last reply row after a reply, with a 📈 change and with a "new window" reset
+15. Last reply row in plain mode: no colors, no emojis
+16. Last reply row with bad input (not JSON, no session_id): prints nothing, exits 0
+
+For tests 13–16, point HOME at a temporary folder so the tests never touch
+the real ~/.claude/state. Give the mock JSON a "session_id", write a mock
+<session_id>.turn.json into $HOME/.claude/state/turn-usage/, and for the 📈
+case add a <session_id>.samples.json with an earlier reading. Each reading is
+[unix_seconds, five_hour_pct, five_hour_resets_at, seven_day_pct, seven_day_resets_at],
+and the earlier reading must come before the turn file's prompt_ts. Then run
+the Stop hook against a real transcript (a .jsonl under ~/.claude/projects/)
+with {"session_id": "...", "transcript_path": "..."} on stdin and check
+that it prints a "Tokens ·" line and writes the turn file.
 
 Add optional test aliases:
 alias cc-status-test='~/.claude/statusline.sh < ~/.claude/statusline-mock-full.json'
@@ -370,6 +476,8 @@ After implementation, show me:
 * Updated ~/.claude/subagent-statusline.sh
 * Wrapper scripts
 * Updated settings.json statusLine/subagentStatusLine sections
+* The Stop hook entry added to settings.json, and the other Stop hooks it kept
+* Example 🧾 last reply row, in emoji and plain mode
 * Example output for auto/universal mode
 * Example output for iTerm2 mode
 * Example output for Terax mode
